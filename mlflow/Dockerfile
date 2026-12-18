@@ -4,6 +4,7 @@
 #   - based on the official "full" image (Postgres/MySQL drivers, S3/Azure/GCS, gateway, auth extras)
 #   - runs as an unprivileged user (uid/gid 10001), never as root
 #   - the basic-auth login is ON by default (see entrypoint.sh)
+#   - Debian updates and current pip/setuptools/wheel on top, so every rebuild picks up new security fixes
 #
 # The MLflow version is the tag in the FROM line; CI reads it from there for the image tags.
 # Dependabot bumps tag and digest together. By hand:
@@ -17,6 +18,16 @@ LABEL org.opencontainers.image.title="mlflow" \
       org.opencontainers.image.description="MLflow tracking server (official full image), non-root, login enabled by default" \
       org.opencontainers.image.source="https://github.com/Mcamin/mlflow-selfhosted" \
       org.opencontainers.image.licenses="MIT"
+
+# Security fixes on top of the official image: Debian package updates, and current pip/setuptools/wheel
+# (packaging tools that come with the Python base and carry their own CVEs). Not pinned on purpose: a rebuild
+# gets the newest fixes, and the dated image tag pins one build.
+# hadolint ignore=DL3013
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/* \
+ && python -m pip install --no-cache-dir --root-user-action=ignore --upgrade pip setuptools wheel
 
 # Unprivileged user; /mlflow holds the SQLite store and local artifacts when no database / S3 is configured.
 # --no-log-init: a high uid would otherwise blow up /var/log/lastlog (hadolint DL3046).
