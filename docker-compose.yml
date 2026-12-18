@@ -1,99 +1,117 @@
-version: "3.7"
+# Self-hosted MLflow: tracking server (login on), PostgreSQL (runs, models, users), RustFS (S3 artifact store).
+#
+#   cp .env.example .env    # then fill in every empty value (README: "Setup")
+#   docker compose up -d     # pulls the published image (madevhq/mlflow); add --build to build ./mlflow locally
+#
+# Only MLflow is published, on 127.0.0.1 by default. PostgreSQL and RustFS sit on an internal network
+# with no published ports and no internet access. RustFS console: docker-compose.console.yml.
+name: mlflow
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-s3-env: &s3-env
+  MLFLOW_S3_ENDPOINT_URL: http://storage:9000
+  AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+  AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
 
 services:
-  db:
-    restart: always
-    image: mysql
-    container_name: mlflow_db
-    ports:
-      - "${MYSQL_PORT}:3306"
-    networks:
-      - mlflow_backend
+  postgres:
+    <<: *hardening
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    # The entrypoint fixes the data dir ownership as root, then drops to the postgres user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     environment:
-      - MYSQL_DATABASE=${MYSQL_DATABASE}
-      - MYSQL_USER=${MYSQL_USER}
-      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
-      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-mlflow}
+      POSTGRES_USER: ${POSTGRES_USER:-mlflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - db_data:/var/lib/mysql
+      - postgres_data:/var/lib/postgresql/data
+    networks: [backend]
+    shm_size: 128mb
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
-      retries: 3
-  s3:
-    restart: always
-    image: minio/minio
-    container_name: mlflow_minio
-    volumes:
-      - minio_data:/data
-    ports:
-      - "${MINIO_PORT}:9000"
-      - "${MINIO_CONSOLE_PORT}:9001"
-    networks:
-      - mlflow_frontend
-      - mlflow_backend
-    environment:
-      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
-      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
-      - MINIO_ADDRESS=${MINIO_ADDRESS}
-      - MINIO_PORT=${MINIO_PORT}
-      - MINIO_STORAGE_USE_HTTPS=${MINIO_STORAGE_USE_HTTPS}
-      - MINIO_CONSOLE_ADDRESS=${MINIO_CONSOLE_ADDRESS}
-    command: server /data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 20s
-      retries: 3
+      retries: 10
 
-  tracking_server:
-    restart: always
-    build: ./mlflow
-    image: mlflow_server
-    container_name: mlflow_server
-    depends_on:
-      - db
-    ports:
-      - "${MLFLOW_PORT}:5000"
-    networks:
-      - mlflow_frontend
-      - mlflow_backend
+  storage:
+    <<: *hardening
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    # Runs as uid 10001. Without keys RustFS falls back to rustfsadmin/rustfsadmin, so both are required here.
     environment:
-      - AWS_ACCESS_KEY_ID=${MINIO_ACCESS_KEY}
-      - AWS_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY}
-      - MLFLOW_S3_ENDPOINT_URL=http://s3:${MINIO_PORT}
-      - MLFLOW_S3_IGNORE_TLS=true
-    command: >
-      mlflow server
-      --backend-store-uri mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE}
-      --host 0.0.0.0
-      --serve-artifacts
-      --artifacts-destination s3://${MLFLOW_BUCKET_NAME}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_REGION: ${S3_REGION:-us-east-1}
+    volumes:
+      - rustfs_data:/data
+    networks: [backend]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:${MLFLOW_PORT}/"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health | grep -q '\"status\":\"ok\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # One-shot: creates the artifact bucket if it is missing, then exits.
+  create-bucket:
+    <<: *hardening
+    build: ./mlflow
+    image: ${MLFLOW_IMAGE:-madevhq/mlflow}:${MLFLOW_IMAGE_TAG:-3.18.2}
+    pull_policy: missing
+    restart: "no"
+    read_only: true
+    command: ["mlflow-create-bucket"]
+    environment:
+      <<: *s3-env
+      S3_BUCKET: ${S3_BUCKET:-mlflow}
+    depends_on:
+      storage:
+        condition: service_healthy
+    networks: [backend]
+
+  mlflow:
+    <<: *hardening
+    build: ./mlflow
+    image: ${MLFLOW_IMAGE:-madevhq/mlflow}:${MLFLOW_IMAGE_TAG:-3.18.2}
+    pull_policy: missing
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    environment:
+      <<: *s3-env
+      MLFLOW_BACKEND_STORE_URI: >-
+        postgresql://${POSTGRES_USER:-mlflow}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-mlflow}
+      MLFLOW_ARTIFACTS_DESTINATION: s3://${S3_BUCKET:-mlflow}
+      MLFLOW_FLASK_SERVER_SECRET_KEY: ${MLFLOW_FLASK_SERVER_SECRET_KEY:?set MLFLOW_FLASK_SERVER_SECRET_KEY in .env}
+      MLFLOW_AUTH_ADMIN_USERNAME: ${MLFLOW_ADMIN_USERNAME:-admin}
+      MLFLOW_AUTH_ADMIN_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?set MLFLOW_ADMIN_PASSWORD in .env}
+      MLFLOW_AUTH_DEFAULT_PERMISSION: ${MLFLOW_DEFAULT_PERMISSION:-READ}
+      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_ALLOWED_HOSTS:-}
+      MLFLOW_SERVER_CORS_ALLOWED_ORIGINS: ${MLFLOW_CORS_ALLOWED_ORIGINS:-}
+    ports:
+      - "${MLFLOW_BIND_ADDRESS:-127.0.0.1}:${MLFLOW_PORT:-5000}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+      create-bucket:
+        condition: service_completed_successfully
+    networks: [backend, frontend]
 
 volumes:
-  # Change to where you want to persist mysql data
-  db_data:
-    driver: local
-    driver_opts:
-      type: 'none'
-      o: 'bind'
-      device: 'C:\Users\amc\Desktop\docker volumes\mlflow\mysql'
-# TODO: Change to where you want to persist minio data
-  minio_data:
-    driver: local
-    driver_opts:
-      type: 'none'
-      o: 'bind'
-      device: 'C:\Users\amc\Desktop\docker volumes\mlflow\minio'
+  postgres_data:
+  rustfs_data:
 
 networks:
-  mlflow_frontend:
-    driver: bridge
-  mlflow_backend:
-    driver: bridge
+  backend:
+    internal: true
+  frontend: {}

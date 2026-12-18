@@ -1,0 +1,39 @@
+name: Lint
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: hadolint
+        run: docker run --rm -i hadolint/hadolint:v2.16.1 hadolint - < mlflow/Dockerfile
+      - name: shellcheck
+        run: |
+          shellcheck -s sh mlflow/entrypoint.sh
+          shellcheck tests/*.sh
+      - name: actionlint
+        run: docker run --rm -v "${PWD}:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: Python syntax
+        run: python3 -m py_compile mlflow/create-bucket.py scripts/dockerhub-description.py
+      - name: Compose files
+        run: |
+          set -euo pipefail
+          # The unfilled example must be refused (fail closed) ...
+          if docker compose --env-file .env.example config -q 2>/dev/null; then
+            echo "::error::docker compose accepted the unfilled .env.example"; exit 1
+          fi
+          # ... and a filled one must render, with and without the console override.
+          required='MLFLOW_ADMIN_PASSWORD|MLFLOW_FLASK_SERVER_SECRET_KEY|POSTGRES_PASSWORD|S3_ACCESS_KEY|S3_SECRET_KEY'
+          sed -E "s/^(${required})=\$/\1=lint-placeholder/" .env.example > "${RUNNER_TEMP}/lint.env"
+          docker compose --env-file "${RUNNER_TEMP}/lint.env" config -q
+          docker compose --env-file "${RUNNER_TEMP}/lint.env" -f docker-compose.yml -f docker-compose.console.yml config -q

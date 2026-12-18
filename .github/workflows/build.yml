@@ -1,0 +1,243 @@
+name: Build image
+
+# - Pull requests: build (amd64), run the image smoke test and the compose end-to-end test. Publishes nothing.
+# - Push to master or manual run: build amd64 + arm64, push by digest, test, scan; only then add the tags on
+#   ghcr.io/<owner>/mlflow and Docker Hub (when DOCKERHUB_* is configured), and sign.
+# The MLflow version comes from the FROM line in mlflow/Dockerfile.
+
+on:
+  pull_request:
+    paths:
+      - mlflow/**
+      - tests/**
+      - docker-compose.yml
+      - docker-compose.console.yml
+      - .env.example
+      - .github/workflows/build.yml
+  push:
+    branches: [master]
+    paths:
+      - mlflow/**
+      - tests/**
+      - docker-compose.yml
+      - docker-compose.console.yml
+      - .env.example
+      - .github/workflows/build.yml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push and tag the image
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          from="$(grep -m1 '^FROM ' mlflow/Dockerfile | cut -d' ' -f2)"
+          version="$(sed -E 's|^ghcr\.io/mlflow/mlflow:v([0-9]+\.[0-9]+\.[0-9]+)-full@sha256:[0-9a-f]{64}$|\1|' <<<"${from}")"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=mlflow/Dockerfile::FROM must be ghcr.io/mlflow/mlflow:vX.Y.Z-full@sha256:<digest>, got ${from}"
+            exit 1
+          fi
+          compose_tag="$(sed -nE 's/.*MLFLOW_IMAGE_TAG:-([^}]+)\}.*/\1/p' docker-compose.yml | head -1)"
+          env_tag="$(sed -n 's/^MLFLOW_IMAGE_TAG=//p' .env.example)"
+          for t in "${compose_tag}" "${env_tag}"; do
+            if [[ "${t}" != "${version}" ]]; then
+              echo "::warning::compose/.env.example default to ${t}, the Dockerfile builds ${version}: update MLFLOW_IMAGE_TAG"
+            fi
+          done
+          {
+            echo "version=${version}"
+            echo "base=${from%@*}"
+            echo "base_digest=${from#*@}"
+            echo "ghcr_image=ghcr.io/${OWNER,,}/mlflow"
+            echo "date=$(date -u +%Y%m%d)"
+          } >> "${GITHUB_OUTPUT}"
+          echo "MLflow ${version}, publish=${PUBLISH}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: env.PUBLISH == 'true'
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ghcr.io
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Publish path: push by digest only (no tag yet). Tags are added after the tests passed,
+      # so a broken build never gets a tag.
+      - name: Build and push by digest
+        id: build
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: mlflow
+          platforms: linux/amd64,linux/arm64
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.base.name=${{ steps.meta.outputs.base }}
+            org.opencontainers.image.base.digest=${{ steps.meta.outputs.base_digest }}
+          outputs: type=image,name=${{ steps.meta.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+
+      - name: Build for testing only
+        if: env.PUBLISH != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: mlflow
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.base.name=${{ steps.meta.outputs.base }}
+            org.opencontainers.image.base.digest=${{ steps.meta.outputs.base_digest }}
+          load: true
+          tags: mlflow:test
+
+      - name: Image under test
+        id: image
+        env:
+          GHCR_IMAGE: ${{ steps.meta.outputs.ghcr_image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "${PUBLISH}" == "true" ]]; then
+            ref="${GHCR_IMAGE}@${DIGEST}"
+            docker pull --quiet "${ref}"
+          else
+            ref="mlflow:test"
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Smoke test (image)
+        run: tests/smoke.sh "${{ steps.image.outputs.ref }}"
+
+      - name: End-to-end test (compose with PostgreSQL + RustFS)
+        run: tests/compose-e2e.sh "${{ steps.image.outputs.ref }}"
+
+      - name: arm64 check (emulated)
+        if: env.PUBLISH == 'true'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          uid="$(docker run --rm --platform linux/arm64 --entrypoint id "${REF}" -u)"
+          version="$(docker run --rm --platform linux/arm64 "${REF}" mlflow --version)"
+          echo "arm64: uid ${uid}, ${version}"
+          [[ "${uid}" == 10001 && "${version}" == *"${{ steps.meta.outputs.version }}"* ]]
+
+      - name: Vulnerability scan (Trivy)
+        if: env.PUBLISH == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+
+      - name: Upload scan results
+        if: env.PUBLISH == 'true'
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+      - name: Tag and publish
+        if: env.PUBLISH == 'true'
+        env:
+          GHCR_IMAGE: ${{ steps.meta.outputs.ghcr_image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DATE: ${{ steps.meta.outputs.date }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          tag_exists() {
+            local out
+            if out="$(docker buildx imagetools inspect --raw "$1" 2>&1)"; then return 0; fi
+            if [[ "${out}" == *": not found"* ]]; then return 1; fi
+            echo "::error::cannot check whether $1 exists: ${out}"
+            exit 1
+          }
+
+          # A dated tag never moves: a second build on the same day gets .2, .3, ...
+          dated="${VERSION}-${DATE}"
+          n=1
+          while tag_exists "${GHCR_IMAGE}:${dated}"; do
+            n=$((n + 1))
+            dated="${VERSION}-${DATE}.${n}"
+          done
+          tags=("${VERSION}" "${dated}" latest)
+
+          images=("${GHCR_IMAGE}")
+          if [[ -n "${DOCKERHUB_IMAGE}" && -n "${DOCKERHUB_USERNAME}" && -n "${DOCKERHUB_TOKEN}" ]]; then
+            echo "${DOCKERHUB_TOKEN}" | docker login docker.io -u "${DOCKERHUB_USERNAME}" --password-stdin
+            images+=("docker.io/${DOCKERHUB_IMAGE}")
+          else
+            echo "Docker Hub not configured; publishing to ghcr.io only."
+          fi
+
+          tag_args=()
+          for image in "${images[@]}"; do
+            for t in "${tags[@]}"; do tag_args+=(-t "${image}:${t}"); done
+          done
+          docker buildx imagetools create "${tag_args[@]}" "${GHCR_IMAGE}@${DIGEST}"
+
+          printf '%s\n' "${images[@]}" > published-images.txt
+          {
+            echo "digest \`${DIGEST}\`"
+            for image in "${images[@]}"; do for t in "${tags[@]}"; do echo "- \`${image}:${t}\`"; done; done
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.PUBLISH == 'true'
+
+      - name: Sign (keyless, GitHub OIDC)
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          while read -r image; do
+            cosign sign --yes "${image}@${DIGEST}"
+          done < published-images.txt
