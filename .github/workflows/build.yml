@@ -184,6 +184,8 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           format: sarif
+          # Without this, the SARIF report ignores `severity` and lists every level.
+          limit-severities-for-sarif: true
           output: trivy.sarif
 
       - name: Upload scan results
