@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Pinned action versions (by commit SHA)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # MLflow base image (tag + digest in the FROM line). After merging, also update MLFLOW_IMAGE_TAG
+  # in docker-compose.yml and .env.example (the build job warns when they differ).
+  - package-ecosystem: docker
+    directory: /mlflow
+    schedule:
+      interval: weekly
+  # PostgreSQL and RustFS in the compose file
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
