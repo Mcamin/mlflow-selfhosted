@@ -150,16 +150,30 @@ jobs:
       - name: End-to-end test (compose with PostgreSQL + RustFS)
         run: tests/compose-e2e.sh "${{ steps.image.outputs.ref }}"
 
+      # Runs the arm64 image by its own platform digest: the amd64 image already sits locally under the index
+      # digest, and Docker refuses to pull a second platform under the same reference ("cannot overwrite digest").
       - name: arm64 check (emulated)
         if: env.PUBLISH == 'true'
         env:
           REF: ${{ steps.image.outputs.ref }}
+          GHCR_IMAGE: ${{ steps.meta.outputs.ghcr_image }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          uid="$(docker run --rm --platform linux/arm64 --entrypoint id "${REF}" -u)"
-          version="$(docker run --rm --platform linux/arm64 "${REF}" mlflow --version)"
-          echo "arm64: uid ${uid}, ${version}"
-          [[ "${uid}" == 10001 && "${version}" == *"${{ steps.meta.outputs.version }}"* ]]
+          arm_digest="$(docker buildx imagetools inspect --raw "${REF}" | python3 -c '
+          import json, sys
+          for m in json.load(sys.stdin)["manifests"]:
+              p = m.get("platform", {})
+              if p.get("os") == "linux" and p.get("architecture") == "arm64":
+                  print(m["digest"])
+                  break
+          ')"
+          [[ "${arm_digest}" == sha256:* ]] || { echo "::error::no linux/arm64 manifest in ${REF}"; exit 1; }
+          arm_ref="${GHCR_IMAGE}@${arm_digest}"
+          uid="$(docker run --rm --platform linux/arm64 --entrypoint id "${arm_ref}" -u)"
+          version="$(docker run --rm --platform linux/arm64 "${arm_ref}" mlflow --version)"
+          echo "arm64 (${arm_digest}): uid ${uid}, ${version}"
+          [[ "${uid}" == 10001 && "${version}" == *"${VERSION}"* ]]
 
       - name: Vulnerability scan (Trivy)
         if: env.PUBLISH == 'true'
