@@ -1,2 +1,6 @@
 .env
-.idea
+.env.*
+!.env.example
+.idea/
+.vscode/
+__pycache__/

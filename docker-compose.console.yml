@@ -1,0 +1,12 @@
+# Optional: the RustFS web console, published on 127.0.0.1 only. Log in with S3_ACCESS_KEY / S3_SECRET_KEY at
+#   http://127.0.0.1:9001/rustfs/console/   (the root path / answers 403)
+#
+#   docker compose -f docker-compose.yml -f docker-compose.console.yml up -d
+services:
+  storage:
+    environment:
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    networks: [backend, frontend]
