@@ -1,0 +1,12 @@
+# Trivy findings that don't apply to this image. Each entry has a reason and an expiry date, so it gets reviewed.
+# CI passes this file to the scan (build.yml); locally: trivy image --ignorefile .trivyignore.yaml <image>
+vulnerabilities:
+  # pip vendors pkg_resources from setuptools 70.3.0 and lists it in its SBOM (pip/_vendor/bom.cdx.json), so Trivy
+  # reports setuptools 70.3.0 although the installed setuptools is current. CVE-2025-47273 is a path traversal in
+  # setuptools.package_index, which pip does not vendor (only pkg_resources). pip 26.3.1 is the newest release
+  # (Dec 2026) and still vendors 70.3.0. Remove this entry once pip vendors setuptools 78.1.1 or later.
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    expired_at: 2027-06-30
+    statement: Vendored pkg_resources inside pip; the vulnerable setuptools.package_index module is not included.
