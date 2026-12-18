@@ -47,7 +47,7 @@ flowchart LR
     mlflow[MLflow tracking server<br/>uid 10001, read-only]
   end
   subgraph backend [backend: internal, no published ports]
-    postgres[(PostgreSQL 17<br/>runs, models, users)]
+    postgres[(PostgreSQL 18<br/>runs, models, users)]
     storage[(RustFS<br/>S3 bucket: artifacts)]
     bucket[create-bucket<br/>one-shot]
   end
@@ -204,6 +204,12 @@ This repository: Dependabot opens a pull request when MLflow publishes a new `-f
 `FROM` line of `mlflow/Dockerfile`), and for new PostgreSQL / RustFS images and action versions. CI builds and tests
 every pull request; merging to `master` publishes the image. With a new MLflow version, also update
 `MLFLOW_IMAGE_TAG` in `docker-compose.yml` and `.env.example` (the build job warns while they differ).
+
+## Upgrading PostgreSQL
+
+Minor and patch updates (e.g. 18.6 → 18.7) only need a new image: `docker compose pull postgres && docker compose up -d`.
+A new **major** version can't read the old data directory. Dump the database first, start the new major on an empty
+volume, then restore the dump (see Backup). Dependabot doesn't propose PostgreSQL major updates for this reason.
 
 ## Backup
 

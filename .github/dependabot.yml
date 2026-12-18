@@ -14,8 +14,12 @@ updates:
     directory: /mlflow
     schedule:
       interval: weekly
-  # PostgreSQL and RustFS in the compose file
+  # PostgreSQL and RustFS in the compose file. A PostgreSQL major version can't read the previous major's data
+  # directory (it needs a dump and restore), so Dependabot only proposes minor and patch updates for it.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

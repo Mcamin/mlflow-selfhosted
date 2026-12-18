@@ -10,7 +10,7 @@
 set -uo pipefail
 
 IMG=${1:?usage: tests/smoke.sh <image-ref>}
-PG_IMAGE=${PG_IMAGE:-postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325}
+PG_IMAGE=${PG_IMAGE:-postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b}
 P=mlflowsmoke$$
 NET=${P}-net
 S=$(mktemp -d)
@@ -40,7 +40,7 @@ docker network create "$NET" >/dev/null
 docker volume create "${P}-pgdata" >/dev/null
 docker volume create "${P}-data" >/dev/null
 docker run -d --name "${P}-pg" --network "$NET" -e POSTGRES_USER=mlflow -e POSTGRES_DB=mlflow \
-  -e POSTGRES_PASSWORD_FILE=/run/s/pgpw -v "$S/pgpw:/run/s/pgpw:ro" -v "${P}-pgdata:/var/lib/postgresql/data" \
+  -e POSTGRES_PASSWORD_FILE=/run/s/pgpw -v "$S/pgpw:/run/s/pgpw:ro" -v "${P}-pgdata:/var/lib/postgresql" \
   "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 30); do docker exec "${P}-pg" pg_isready -U mlflow -d mlflow >/dev/null 2>&1 && break; sleep 1; done
 
