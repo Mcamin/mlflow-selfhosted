@@ -186,6 +186,8 @@ jobs:
           format: sarif
           # Without this, the SARIF report ignores `severity` and lists every level.
           limit-severities-for-sarif: true
+          # Findings that don't apply, each with a reason and an expiry date.
+          trivyignores: .trivyignore.yaml
           output: trivy.sarif
 
       - name: Upload scan results

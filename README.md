@@ -31,8 +31,11 @@ Both registries carry the same image (same digest). Tags:
 
 Every build runs a smoke test of the image and an end-to-end test of the compose stack before it gets a tag,
 then a Trivy scan (HIGH and CRITICAL findings that have a fix, reported to GitHub code scanning). On top of the
-official image, the build installs the Debian package updates and current pip/setuptools/wheel, so a rebuild
-picks up new security fixes. Images carry an SBOM and build provenance and are signed with cosign (keyless, GitHub OIDC):
+official image, the build installs the Debian package updates, current pip/setuptools/wheel and cryptography 50+
+(the official image holds it at 46.x because of azureml-core's pyOpenSSL pin; the Dockerfile explains why
+overriding it is safe), so a rebuild picks up new security fixes. Findings that don't apply are listed in
+`.trivyignore.yaml`, each with a reason and an expiry date. Images carry an SBOM and build provenance and are
+signed with cosign (keyless, GitHub OIDC):
 
 ```bash
 cosign verify madevhq/mlflow:3.18.2 \

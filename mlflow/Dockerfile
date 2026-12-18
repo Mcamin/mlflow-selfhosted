@@ -4,7 +4,8 @@
 #   - based on the official "full" image (Postgres/MySQL drivers, S3/Azure/GCS, gateway, auth extras)
 #   - runs as an unprivileged user (uid/gid 10001), never as root
 #   - the basic-auth login is ON by default (see entrypoint.sh)
-#   - Debian updates and current pip/setuptools/wheel on top, so every rebuild picks up new security fixes
+#   - Debian updates, current pip/setuptools/wheel and cryptography 50+ on top, so every rebuild picks up new
+#     security fixes
 #
 # The MLflow version is the tag in the FROM line; CI reads it from there for the image tags.
 # Dependabot bumps tag and digest together. By hand:
@@ -22,12 +23,21 @@ LABEL org.opencontainers.image.title="mlflow" \
 # Security fixes on top of the official image: Debian package updates, and current pip/setuptools/wheel
 # (packaging tools that come with the Python base and carry their own CVEs). Not pinned on purpose: a rebuild
 # gets the newest fixes, and the dated image tag pins one build.
+#
+# cryptography: the official image ships 46.x because azureml-core pins pyOpenSSL<=26.0.0, and pyOpenSSL 26.0
+# needs cryptography<47. 46.x has three HIGH advisories, fixed in 50.0.0. azureml-core only calls
+# OpenSSL.crypto.load_certificate, FILETYPE_PEM, Error and X509.digest (service-principal certificates), and
+# pyOpenSSL 26.5 still has all of them, so this overrides the pin; tests/smoke.sh checks that code path.
+# Naming the installed MLflow version keeps MLflow's own cryptography range in the resolve.
 # hadolint ignore=DL3013
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* \
- && python -m pip install --no-cache-dir --root-user-action=ignore --upgrade pip setuptools wheel
+ && python -m pip install --no-cache-dir --root-user-action=ignore --upgrade pip setuptools wheel \
+ && MLFLOW_VERSION="$(python -c "import importlib.metadata as m; print(m.version('mlflow'))")" \
+ && python -m pip install --no-cache-dir --root-user-action=ignore --upgrade \
+      "cryptography>=50.0.0" "pyopenssl>=26.5.1" "mlflow==${MLFLOW_VERSION}"
 
 # Unprivileged user; /mlflow holds the SQLite store and local artifacts when no database / S3 is configured.
 # --no-log-init: a high uid would otherwise blow up /var/log/lastlog (hadolint DL3046).

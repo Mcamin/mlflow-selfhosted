@@ -50,6 +50,49 @@ echo "== user"
 u=$(run1 --entrypoint id "$IMG" -u)
 [ "$u" = 10001 ] && ok "runs as uid 10001" || ko "uid=$u"
 
+echo "== Python packages"
+# The Dockerfile overrides azureml-core's pyOpenSSL<=26.0.0 pin (cryptography 50+). Nothing else may conflict.
+out=$(run1 --entrypoint python "$IMG" -m pip check)
+rest=$(echo "$out" | grep -v -E '^No broken requirements found|^azureml-core [^ ]+ has requirement pyopenssl[^ ]*, but you have pyopenssl [0-9.]+\.$')
+[ -z "$rest" ] && ok "pip check: only the known azureml-core pin" || ko "pip check: $rest"
+# The one azureml-core code path that uses pyOpenSSL: service-principal certificates (thumbprint, invalid PEM).
+out=$(run1 --entrypoint python "$IMG" -c '
+import datetime, os, tempfile
+import cryptography
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from azureml._vendor.azure_cli_core.auth.identity import ServicePrincipalAuth
+from azureml._vendor.azure_cli_core.auth.msal_authentication import _CERTIFICATE, _CLIENT_ID, _TENANT
+from azureml.exceptions import AzureMLException
+assert int(cryptography.__version__.split(".")[0]) >= 50, cryptography.__version__
+key = ec.generate_private_key(ec.SECP256R1())
+name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "smoke")])
+now = datetime.datetime.now(datetime.timezone.utc)
+cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+d = tempfile.mkdtemp()
+good, bad = os.path.join(d, "good.pem"), os.path.join(d, "bad.pem")
+with open(good, "wb") as f:
+    f.write(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+with open(bad, "w") as f:
+    f.write("not a certificate")
+entry = {_TENANT: "tenant", _CLIENT_ID: "client"}
+sp = ServicePrincipalAuth(dict(entry, **{_CERTIFICATE: good}))
+assert sp.thumbprint == cert.fingerprint(hashes.SHA1()).hex().upper(), sp.thumbprint
+try:
+    ServicePrincipalAuth(dict(entry, **{_CERTIFICATE: bad}))
+    raise SystemExit("invalid PEM accepted")
+except AzureMLException:
+    pass
+print("RESULT ok", cryptography.__version__)
+')
+echo "$out" | grep -q "^RESULT ok" && ok "cryptography 50+, azureml-core certificates work (${out##* })" \
+  || { ko "cryptography/azureml-core"; echo "$out" | tail -5; }
+
 echo "== fail-closed start"
 out=$(run1 -e MLFLOW_AUTH_ADMIN_PASSWORD="$(cat "$S/adminpw")" "$IMG")
 rc=$?
