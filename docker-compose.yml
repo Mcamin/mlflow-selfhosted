@@ -31,7 +31,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-mlflow}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ images keep the cluster in /var/lib/postgresql/<major>/docker and refuse to start when a volume
+      # is mounted at the old /var/lib/postgresql/data path. Mount the parent instead.
+      - postgres_data:/var/lib/postgresql
     networks: [backend]
     shm_size: 128mb
     healthcheck:
