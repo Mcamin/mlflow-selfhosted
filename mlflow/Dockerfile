@@ -5,28 +5,29 @@
 #   - runs as an unprivileged user (uid/gid 10001), never as root
 #   - the basic-auth login is ON by default (see entrypoint.sh)
 #
-# Bump MLFLOW_VERSION together with the digest below:
+# The MLflow version is the tag in the FROM line; CI reads it from there for the image tags.
+# Dependabot bumps tag and digest together. By hand:
 #   docker buildx imagetools inspect ghcr.io/mlflow/mlflow:v<version>-full
 FROM ghcr.io/mlflow/mlflow:v3.18.2-full@sha256:8a1fa99ceb6270c6b967073de710ca2c6fa8a91849cd5053cfabd149071e4cd7
 
-ARG MLFLOW_VERSION=3.18.2
 ARG MLFLOW_UID=10001
 ARG MLFLOW_GID=10001
 
-LABEL org.opencontainers.image.title="mlflow-selfhosted" \
+LABEL org.opencontainers.image.title="mlflow" \
       org.opencontainers.image.description="MLflow tracking server (official full image), non-root, login enabled by default" \
       org.opencontainers.image.source="https://github.com/Mcamin/mlflow-selfhosted" \
-      org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="${MLFLOW_VERSION}" \
-      org.opencontainers.image.base.name="ghcr.io/mlflow/mlflow:v${MLFLOW_VERSION}-full"
+      org.opencontainers.image.licenses="MIT"
 
 # Unprivileged user; /mlflow holds the SQLite store and local artifacts when no database / S3 is configured.
-RUN groupadd --system --gid "${MLFLOW_GID}" mlflow \
- && useradd --system --uid "${MLFLOW_UID}" --gid mlflow --home-dir /home/mlflow --create-home \
+# --no-log-init: a high uid would otherwise blow up /var/log/lastlog (hadolint DL3046).
+RUN groupadd --gid "${MLFLOW_GID}" mlflow \
+ && useradd --no-log-init --uid "${MLFLOW_UID}" --gid mlflow --home-dir /home/mlflow --create-home \
       --shell /usr/sbin/nologin mlflow \
  && install -d -o mlflow -g mlflow -m 0750 /mlflow
 
+# Copied into an existing folder on purpose: COPY --chmod also applies the mode to folders it creates.
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/mlflow-entrypoint
+COPY --chmod=0755 create-bucket.py /usr/local/bin/mlflow-create-bucket
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -35,7 +36,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MLFLOW_PORT=5000
 
 WORKDIR /mlflow
-USER mlflow:mlflow
+# Numeric, so orchestrators can verify runAsNonRoot without resolving the name.
+USER 10001:10001
 EXPOSE 5000
 
 # /health answers without a login. Plain Python: the image has no curl.
