@@ -10,7 +10,7 @@
 # The MLflow version is the tag in the FROM line; CI reads it from there for the image tags.
 # Dependabot bumps tag and digest together. By hand:
 #   docker buildx imagetools inspect ghcr.io/mlflow/mlflow:v<version>-full
-FROM ghcr.io/mlflow/mlflow:v3.18.2-full@sha256:8a1fa99ceb6270c6b967073de710ca2c6fa8a91849cd5053cfabd149071e4cd7
+FROM ghcr.io/mlflow/mlflow:v3.19.0-full@sha256:12f5b73739987707dd1aad93c2d8b7d6cac0a12afd3562d183ecfc38ac4b216b
 
 ARG MLFLOW_UID=10001
 ARG MLFLOW_GID=10001
